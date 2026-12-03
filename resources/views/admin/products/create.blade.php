@@ -218,11 +218,14 @@
 
                                     <div class="card-body">
 
-                                        <label class="fw-bold">Sub Product Name <sup class="text-danger fs-5">*</sup>
-                                            :</label>
+                                        <label for="sub_name" class="fw-bold">Sub Product Names (optional)</label>
 
-                                        <input type="text" name="sub_name" class="form-control"
-                                            placeholder="Example: Natural, Premium, Certified" required>
+                                        @php($subNames = old('sub_name', []))
+                                        <input type="text" id="sub_name" name="sub_name" class="form-control"
+                                            value="{{ is_array($subNames) ? implode(', ', $subNames) : $subNames }}"
+                                            aria-describedby="sub_name_help"
+                                            placeholder="Example: Natural, Premium, Certified">
+                                        <small id="sub_name_help" class="text-muted">Separate names with commas. Leave blank if not needed.</small>
 
                                     </div>
 

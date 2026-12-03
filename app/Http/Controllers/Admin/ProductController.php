@@ -78,23 +78,14 @@ class ProductController extends AdminController
     public function postCreate(Request $request)
     {
 
-        $subName = $request->input('sub_name');
-        
-        if (is_string($subName)) {
-            $subName = array_values(array_filter(
-                array_map('trim', explode(',', $subName))
-            ));
-        }
-        
-        $request->merge([
-            'sub_name' => $subName,
-        ]);
+        $this->normalizeSubNameInput($request);
         
         $request->validate([
             'category_id'  => 'required|exists:categories,id',
             'code'         => 'required|unique:products,code',
             'name'         => 'required|max:255',
             'sub_name'     => 'nullable|array',
+            'sub_name.*'   => 'required|string|max:255',
             'slug'         => 'nullable|unique:products,slug',
 
             'stone_name'   => 'nullable|string|max:255',
@@ -299,17 +290,7 @@ class ProductController extends AdminController
     {
         $product = Product::findOrFail($id);
         
-        $subName = $request->input('sub_name');
-        
-        if (is_string($subName)) {
-            $subName = array_values(array_filter(
-                array_map('trim', explode(',', $subName))
-            ));
-        }
-        
-        $request->merge([
-            'sub_name' => $subName,
-        ]);
+        $this->normalizeSubNameInput($request);
 
         $request->validate([
             'category_id' => 'required|exists:categories,id',
@@ -318,6 +299,7 @@ class ProductController extends AdminController
             'code' => 'required|max:100|unique:products,code,' . $product->id,
             'name' => 'required|max:255',
             'sub_name'     => 'nullable|array',
+            'sub_name.*'   => 'required|string|max:255',
             'slug' => 'required|unique:products,slug,' . $product->id,
 
             'ratti_options' => 'nullable|array',
@@ -386,8 +368,6 @@ class ProductController extends AdminController
 
                 'name' => $request->name,
                 
-                'sub_name' => $request->sub_name,
-
                 'slug' => Str::slug($request->slug),
 
                 'stone_name' => $request->stone_name,
@@ -435,7 +415,7 @@ class ProductController extends AdminController
                 ];
 
             // Older clients may omit these fields; an explicitly blank value clears one.
-            foreach (['return_exchange', 'disclaimer'] as $field) {
+            foreach (['return_exchange', 'disclaimer', 'sub_name'] as $field) {
                 if ($request->exists($field)) {
                     $updateData[$field] = $request->input($field);
                 }
@@ -535,6 +515,28 @@ class ProductController extends AdminController
         return response()->json([
             'message' => 'Product status updated'
         ]);
+    }
+
+    private function normalizeSubNameInput(Request $request): void
+    {
+        if (!$request->exists('sub_name')) {
+            return;
+        }
+
+        $names = $request->input('sub_name');
+        if (is_string($names)) {
+            $names = explode(',', $names);
+        }
+
+        if (is_array($names)) {
+            $names = array_values(array_filter(
+                array_map(fn ($name) => is_string($name) ? trim($name) : $name, $names),
+                fn ($name) => $name !== ''
+            ));
+        }
+
+        // Leave invalid types intact so validation returns a useful field error.
+        $request->merge(['sub_name' => $names]);
     }
 
     private function normalizeSpecifications($specs)

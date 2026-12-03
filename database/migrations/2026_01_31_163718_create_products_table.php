@@ -16,6 +16,7 @@ return new class extends Migration
             $table->unsignedBigInteger('category_id');
             $table->string('code')->unique()->nullable();
             $table->string('name');
+            $table->json('sub_name')->nullable();
             $table->string('slug')->unique();
             $table->string('stone_name')->nullable();
 

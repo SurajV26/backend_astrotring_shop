@@ -218,13 +218,14 @@
 
                                     <div class="card-body">
 
-                                        <label class="fw-bold">Sub Product Name <sup class="text-danger fs-5">*</sup>
-                                            :</label>
+                                        <label for="sub_name" class="fw-bold">Sub Product Names (optional)</label>
 
-                                        <input type="text" name="sub_name" class="form-control"
+                                        @php($subNames = old('sub_name', $product->sub_name ?? []))
+                                        <input type="text" id="sub_name" name="sub_name" class="form-control"
                                             placeholder="Example: Natural, Premium, Certified"
-                                            value="{{ is_array($product->sub_name) ? implode(', ', $product->sub_name) : $product->sub_name }}"
-                                            required>
+                                            value="{{ is_array($subNames) ? implode(', ', $subNames) : $subNames }}"
+                                            aria-describedby="sub_name_help">
+                                        <small id="sub_name_help" class="text-muted">Separate names with commas. Leave blank to clear saved names.</small>
 
                                     </div>
 
@@ -879,7 +880,7 @@
                         btn.prop('disabled', false);
                         btn.text('Update Product');
 
-                        showToastr('error', xhr.responseJSON?.message ?? 'Update failed');
+                        showToastr('error', formatErrorMessage(xhr));
                     }
                 });
 

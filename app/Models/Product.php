@@ -16,6 +16,7 @@ class Product extends Model
         'category_id',
         'code',
         'name',
+        'sub_name',
         'slug',
         'stone_name',
 
@@ -63,6 +64,7 @@ class Product extends Model
     ];
 
     protected $casts = [
+        'sub_name' => 'array',
         'ratti_options' => 'array',
         'specifications' => 'array',
         'faq' => 'array',
