@@ -43,6 +43,8 @@ return new class extends Migration
 
             $table->text('shipping_info')->nullable();
             // Free shipping across India within 5–7 days.
+            $table->longText('return_exchange')->nullable();
+            $table->longText('disclaimer')->nullable();
 
             $table->string('origin')->nullable();
             // Example Sri Lanka, Burma, Africa
