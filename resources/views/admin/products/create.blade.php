@@ -355,6 +355,18 @@
                                     placeholder="Example: Free delivery across India within 5-7 days."></textarea>
                             </div>
 
+                            <div class="col-md-12 mb-3">
+                                <label for="return_exchange">Return &amp; Exchange</label>
+                                <textarea id="return_exchange" name="return_exchange" class="form-control" rows="3"
+                                    placeholder="Enter this product's return and exchange policy (optional)">{{ old('return_exchange') }}</textarea>
+                            </div>
+
+                            <div class="col-md-12 mb-3">
+                                <label for="disclaimer">Disclaimer</label>
+                                <textarea id="disclaimer" name="disclaimer" class="form-control" rows="3"
+                                    placeholder="Enter this product's disclaimer (optional)">{{ old('disclaimer') }}</textarea>
+                            </div>
+
                             <label class="fw-bold d-flex justify-content-between">
 
                                 <label class="fw-bold">Ratti</label>
@@ -400,6 +412,8 @@
                         </label>
 
                         <div id="faq-wrapper"></div>
+
+
 
                     </div>
 

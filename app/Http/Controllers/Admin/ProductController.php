@@ -115,6 +115,8 @@ class ProductController extends AdminController
             'purity' => 'nullable|string',
 
             'specifications' => 'nullable|array',
+            'return_exchange' => 'nullable|string',
+            'disclaimer' => 'nullable|string',
             'faq' => 'nullable|array',
 
             'shipping_info' => 'nullable|string',
@@ -199,6 +201,8 @@ class ProductController extends AdminController
                 'purity' => $request->purity,
 
                 'specifications' => $this->normalizeSpecifications($request->specifications),
+                'return_exchange' => $request->input('return_exchange'),
+                'disclaimer' => $request->input('disclaimer'),
                 'faq' => $this->normalizeFaq($request->faq),
 
                 'shipping_info' => $request->shipping_info,
@@ -309,6 +313,8 @@ class ProductController extends AdminController
 
         $request->validate([
             'category_id' => 'required|exists:categories,id',
+            'return_exchange' => 'nullable|string',
+            'disclaimer' => 'nullable|string',
             'code' => 'required|max:100|unique:products,code,' . $product->id,
             'name' => 'required|max:255',
             'sub_name'     => 'nullable|array',
@@ -374,7 +380,7 @@ class ProductController extends AdminController
 
         try {
 
-            $product->update([
+            $updateData = [
 
                 'category_id' => $request->category_id,
 
@@ -426,7 +432,16 @@ class ProductController extends AdminController
 
                 'lab_certificates' => $labCertificates
 
-                ]);
+                ];
+
+            // Older clients may omit these fields; an explicitly blank value clears one.
+            foreach (['return_exchange', 'disclaimer'] as $field) {
+                if ($request->exists($field)) {
+                    $updateData[$field] = $request->input($field);
+                }
+            }
+
+            $product->update($updateData);
 
             if ($request->hasFile('image')) {
 
