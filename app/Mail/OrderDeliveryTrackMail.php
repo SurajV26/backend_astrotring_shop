@@ -3,6 +3,7 @@
 namespace App\Mail;
 
 use App\Models\Order;
+use App\Services\OrderPdfService;
 use Illuminate\Bus\Queueable;
 use Illuminate\Mail\Mailable;
 use Illuminate\Mail\Mailables\Attachment;
@@ -55,7 +56,6 @@ class OrderDeliveryTrackMail extends Mailable
                 'scanTime' => $latestScan?->occurred_at
                     ? Carbon::parse($latestScan->occurred_at, 'Asia/Kolkata')->format('d M Y, g:i A').' IST'
                     : null,
-                'invoiceAttached' => $this->invoicePath() !== null,
             ],
         );
     }
@@ -67,21 +67,11 @@ class OrderDeliveryTrackMail extends Mailable
      */
     public function attachments(): array
     {
-        if ($path = $this->invoicePath()) {
-            return [
-                Attachment::fromPath($path)
-                    ->as('Invoice.pdf')
-                    ->withMime('application/pdf'),
-            ];
-        }
+        $invoice = app(OrderPdfService::class);
 
-        return [];
-    }
-
-    private function invoicePath(): ?string
-    {
-        $path = $this->order->pdf ? storage_path('app/public/'.$this->order->pdf) : null;
-
-        return $path && is_file($path) ? $path : null;
+        return [
+            Attachment::fromData(fn () => $invoice->render($this->order), $invoice->filename($this->order))
+                ->withMime('application/pdf'),
+        ];
     }
 }
