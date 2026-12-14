@@ -46,12 +46,13 @@ class CartApiController extends Controller
         DB::beginTransaction();
 
         try {
+            $cart = Cart::where('user_id', $user->id)->lockForUpdate()->first()
+                ?? Cart::firstOrCreate(['user_id' => $user->id]);
+
             $product = Product::with('category')
                 ->where('id', $request->product_id)
                 ->lockForUpdate()
                 ->firstOrFail();
-
-            $cart = Cart::firstOrCreate(['user_id' => $user->id]);
 
             $price = 0;
             $ratti = null;
@@ -85,6 +86,7 @@ class CartApiController extends Controller
             $item = CartItem::where('cart_id', $cart->id)
                 ->where('product_id', $product->id)
                 ->where('ratti', $ratti)
+                ->lockForUpdate()
                 ->first();
 
             $newQty = $request->quantity;
@@ -136,37 +138,26 @@ class CartApiController extends Controller
             'quantity' => 'required|integer|min:1'
         ]);
 
-        $user = $request->user();
+        return DB::transaction(function () use ($request) {
+            $item = CartItem::where('id', $request->item_id)
+                ->whereHas('cart', fn ($q) => $q->where('user_id', $request->user()->id))
+                ->lockForUpdate()
+                ->firstOrFail();
+            $product = $item->product;
 
-        $item = CartItem::where('id', $request->item_id)
-            ->whereHas('cart', fn($q) => $q->where('user_id', $user->id))
-            ->firstOrFail();
+            if (!$product) {
+                return response()->json(['status' => false, 'message' => 'Product not found'], 404);
+            }
+            if ($product->stock_qty < $request->quantity) {
+                return response()->json(['status' => false, 'message' => 'Stock not available'], 400);
+            }
 
-        $product = $item->product;
-        
-        if (!$product) {
-            return response()->json([
-                'status' => false,
-                'message' => 'Product not found'
-            ], 404);
-        }
+            $item->quantity = $request->quantity;
+            $item->total_price = $item->quantity * $item->price_at_time;
+            $item->save();
 
-        if ($product && $product->stock_qty < $request->quantity) {
-            return response()->json([
-                'status' => false,
-                'message' => 'Stock not available'
-            ], 400);
-        }
-
-
-        $item->quantity = $request->quantity;
-        $item->total_price = $item->quantity * $item->price_at_time;
-        $item->save();
-
-        return response()->json([
-            'status' => true,
-            'message' => 'Updated'
-        ]);
+            return response()->json(['status' => true, 'message' => 'Updated']);
+        });
     }
 
     public function remove(Request $request, $id)

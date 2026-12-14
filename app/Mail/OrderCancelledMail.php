@@ -23,7 +23,7 @@ class OrderCancelledMail extends Mailable
     public function envelope(): Envelope
     {
         return new Envelope(
-            subject: 'Order Cancelled & Refund Initiated - Astrotring'
+            subject: 'Order Cancelled - Astrotring'
         );
     }
 

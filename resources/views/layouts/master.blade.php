@@ -212,13 +212,22 @@
             e.stopPropagation();
 
             const target = $($(this).data('target') ?? '#remoteModal');
+            const loadError = $(this).data('load-error');
 
             target.modal('show');
             target.find('.modal-content')
                 .html(
                     `<div class="modal-body"><h4 style="margin: 0;"><i class="fa fa-spinner fa-pulse"></i> Please wait...</h4></div>`
                 )
-                .load($(this).data('href'));
+                .load($(this).data('href'), function(_response, status) {
+                    if (status === 'error' && loadError) {
+                        $(this).empty().append($('<div>', {
+                            class: 'modal-body text-danger',
+                            role: 'alert',
+                            text: loadError
+                        }));
+                    }
+                });
         });
 
         $('#smRemoteModal, #remoteModal, #lgRemoteModal, #xlRemoteModal, #xxlRemoteModal').on('hidden.bs.modal', () =>

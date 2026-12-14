@@ -16,8 +16,10 @@ use App\Models\Order;
 use App\Models\OrderItem;
 use App\Models\StoreWallet;
 use App\Models\StoreWalletTransaction;
-use App\Models\OrderItemCancellation;
 use App\Models\Coupon;
+use App\Services\DtdcShipping;
+use App\Services\StoreInvoiceSequence;
+use App\Services\StoreOrderCancellation;
 class StoreRazorpayPaymentController extends Controller
 {
     protected $isTest = false; // true = test | false = live
@@ -195,15 +197,27 @@ class StoreRazorpayPaymentController extends Controller
         try {
             $user = $request->user();
             $walletInputCents = $this->moneyToCents($request->wallet_amount ?? 0);
-            $cart = Cart::where('user_id', $user->id)->firstOrFail();
-            $items = CartItem::where('cart_id', $cart->id)->get();
+            $cart = Cart::where('user_id', $user->id)->lockForUpdate()->firstOrFail();
+            if ($request->filled('razorpay_payment_id')) {
+                $existing = Payment::where('transaction_id', $request->razorpay_payment_id)->first();
+                if ($existing) {
+                    if ((int) $existing->user_id !== (int) $user->id || $existing->platform !== 'astrotring_store'
+                        || !$existing->order_id) {
+                        throw new \Exception('Payment is unavailable for this order');
+                    }
+                    DB::commit();
+                    return response()->json(['status' => true, 'message' => 'Already processed']);
+                }
+            }
+            $items = CartItem::where('cart_id', $cart->id)->lockForUpdate()->get();
             if ($items->isEmpty()) {
                 throw new \Exception('Cart empty');
             }
 
             $productIds = $items->pluck('product_id')->unique();
-            $products = Product::whereIn('id', $productIds)->lockForUpdate()->get()->keyBy('id');
+            $products = Product::whereIn('id', $productIds)->orderBy('id')->lockForUpdate()->get()->keyBy('id');
             $subtotalCents = 0;
+            $requestedQuantities = $items->groupBy('product_id')->map(fn ($lines) => (int) $lines->sum('quantity'));
             foreach ($items as $item) {
                 $product = $products[$item->product_id] ?? null;
                 if (!$product || (($product->status ?? 1) != 1)) {
@@ -213,7 +227,7 @@ class StoreRazorpayPaymentController extends Controller
                 if ($quantity <= 0) {
                     throw new \Exception($product->name . ' has invalid quantity');
                 }
-                if ($product->stock_qty < $quantity) {
+                if ($product->stock_qty < $requestedQuantities[$item->product_id]) {
                     throw new \Exception($product->name . ' only ' . $product->stock_qty . ' left in stock');
                 }
                 $unitPriceCents = $this->moneyToCents($item->price_at_time);
@@ -318,11 +332,6 @@ class StoreRazorpayPaymentController extends Controller
             $paymentData = null;
             $paymentMode = 'wallet_only';
             if ($finalAmount > 0) {
-                $existing = Payment::where('transaction_id', $request->razorpay_payment_id)->first();
-                if ($existing) {
-                    DB::commit();
-                    return response()->json(['status' => true, 'message' => 'Already processed']);
-                }
                 if (!$this->isTest) {
                     $api = new Api(env('RAZORPAY_KEY'), env('RAZORPAY_SECRET'));
                     $api->utility->verifyPaymentSignature([
@@ -476,19 +485,7 @@ class StoreRazorpayPaymentController extends Controller
                     'stock_status' => $status,
                 ]);
             }
-            $start = (int) env('INVOICE_START_NUMBER', 1);
-            $usedNumbers = Order::whereNotNull('invoice_sequence')
-                ->orderBy('invoice_sequence')
-                ->pluck('invoice_sequence')
-                ->toArray();
-            $nextInvoiceSequence = $start;
-            foreach ($usedNumbers as $number) {
-                if ($number == $nextInvoiceSequence) {
-                    $nextInvoiceSequence++;
-                } elseif ($number > $nextInvoiceSequence) {
-                    break;
-                }
-            }
+            $nextInvoiceSequence = app(StoreInvoiceSequence::class)->reserve();
             $totalOrderAmountCents = $afterDiscountCents + $deliveryChargeCents;
             $totalOrderAmount = $totalOrderAmountCents / 100;
             $order = Order::create([
@@ -758,7 +755,8 @@ class StoreRazorpayPaymentController extends Controller
                 'box_breadth' => $maxBreadth,
                 'box_height' => $totalHeight,
             ]);
-            CartItem::where('cart_id', $cart->id)->delete();
+            CartItem::whereKey($items->modelKeys())->delete();
+            app(DtdcShipping::class)->queueBooking($order, false);
             DB::commit();
             $order->refresh()->load(['items', 'payment', 'user']);
             $order->refresh();
@@ -945,135 +943,33 @@ class StoreRazorpayPaymentController extends Controller
             return response()->json(['status' => false, 'message' => $this->isTest ? $e->getMessage() : 'Unable to calculate order summary'], 422);
         }
     }
-    public function cancelOrder(Request $request, $id)
+    public function cancelOrder(Request $request, $id, StoreOrderCancellation $cancellation)
     {
         $request->validate([
             'cancel_reason' => 'required|array|min:1',
             'cancel_reason.*' => 'string|max:255',
         ]);
         $cancelReason = implode(', ', $request->cancel_reason);
-        DB::beginTransaction();
         try {
-            $user = auth()->user();
-            $order = Order::where('id', $id)
-                ->where('user_id', $user->id)
-                ->with('items')
-                ->firstOrFail();
-            if ($order->status == 'cancelled') {
-                return response()->json([
-                    'status' => false,
-                    'message' => 'Order already cancelled'
-                ]);
-            }
-            if (in_array($order->status, ['shipped', 'delivered'])) {
-                return response()->json([
-                    'status' => false,
-                    'message' => 'Order cannot be cancelled now'
-                ]);
-            }
-            $refundAmount = round((float) $order->total_amount, 2);
-            // ðŸ”¥ WALLET
-            $wallet = StoreWallet::where('user_id', $user->id)
-                ->lockForUpdate()
-                ->first();
-            if (!$wallet) {
-                $wallet = StoreWallet::create([
-                    'user_id' => $user->id,
-                    'balance' => 0,
-                    'total_added' => 0,
-                    'total_spent' => 0,
-                    'total_refunded' => 0
-                ]);
-            }
-            $before = $wallet->balance;
-            $after = $before + $refundAmount;
-            $wallet->update([
-                'balance' => $after,
-                'total_refunded' => $wallet->total_refunded + $refundAmount
-            ]);
-            // ðŸ”¥ WALLET TRANSACTION
-            StoreWalletTransaction::create([
-                'user_id' => $user->id,
-                'order_id' => $order->id,
-                'type' => 'credit',
-                'amount' => $refundAmount,
-                'source' => 'order_cancel',
-                'balance_before' => $before,
-                'balance_after' => $after,
-                'note' => 'Order cancelled refund'
-            ]);
-            // ðŸ”¥ ITEM-WISE REFUND (PROPORTIONAL)
-            $totalOrderAmount = (float) $order->items->sum('total');
-            foreach ($order->items as $item) {
-                $product = Product::where('id', $item->product_id)
+            [$order, $refund] = DB::transaction(function () use ($request, $id, $cancelReason, $cancellation) {
+                $order = Order::where('id', $id)
+                    ->where('user_id', $request->user()->id)
                     ->lockForUpdate()
-                    ->first();
-                if ($product) {
-                    $newStock = $product->stock_qty + $item->quantity;
-                    $status = 'in_stock';
-                    if ($newStock == 0) {
-                        $status = 'out_of_stock';
-                    } elseif ($newStock <= 5) {
-                        $status = 'few_left';
-                    }
-                    $product->update([
-                        'stock_qty' => $newStock,
-                        'stock_status' => $status
-                    ]);
-                }
-                $itemTotal = $item->total; // âœ… à¤¸à¤¹à¥€ column
-                $itemRefund = 0;
-                if ($totalOrderAmount > 0) {
-                    $itemRefund = ($itemTotal / $totalOrderAmount) * $refundAmount;
-                }
-                OrderItemCancellation::create([
-                    'order_id' => $order->id,
-                    'order_item_id' => $item->id,
-                    'user_id' => $user->id,
-                    'quantity' => $item->quantity,
-                    'refund_amount' => round($itemRefund, 2),
-                    'cancelled_at' => now(),
-                    'reason' => $cancelReason
-                ]);
-            }
-            // ðŸ”¥ PAYMENT UPDATE
-            if ($order->payment_id) {
-                Payment::where('id', $order->payment_id)
-                    ->update(['payment_status' => 'refunded']);
-            }
-            // ðŸ”¥ COMMISSION UPDATE
-            EmployeeCommission::where(
-                'order_id',
-                $order->id
-            )->update([
-                'status' => 'cancelled'
-            ]);
-            // ðŸ”¥ ORDER UPDATE
-            $order->update([
-                'status' => 'cancelled',
-                'shipping_status' => 'cancelled',
-                'cancelled_at' => now(),
-                'cancel_reason' => $cancelReason,
-            ]);
-            DB::commit();
-            $order->refresh();
+                    ->firstOrFail();
+                return [$order, $cancellation->cancel($order, $cancelReason, false)];
+            });
+
             return response()->json([
                 'status' => true,
                 'message' => 'Order cancelled & refunded',
-                'refund' => [
-                    'amount' => $refundAmount,
-                    'wallet_before' => $before,
-                    'wallet_after' => $after
-                ],
+                'refund' => $refund,
                 'cancel_reason' => $order->cancel_reason,
-                // ðŸ”¥ ADD THIS
-                'pricing' => $order->price_breakdown
+                'pricing' => $order->price_breakdown,
             ]);
         } catch (\Exception $e) {
-            DB::rollBack();
             return response()->json([
                 'status' => false,
-                'message' => $e->getMessage()
+                'message' => $e->getMessage(),
             ]);
         }
     }
@@ -1157,6 +1053,17 @@ class StoreRazorpayPaymentController extends Controller
             ''
         );
     }
+
+    private function normalizeRate($value): float
+    {
+        return round((float) ($value ?? 0), 2, PHP_ROUND_HALF_UP);
+    }
+
+    private function formatRate($value): string
+    {
+        return number_format($this->normalizeRate($value), 2, '.', '');
+    }
+
     private function calculateInclusiveGst(
         float $amount,
         float $gstRate

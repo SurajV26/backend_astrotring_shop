@@ -1073,20 +1073,6 @@ if ($order->coupon) {
 
 
 
-    @php
-
-        // Check if shipping address is same as billing address
-
-        $sameAddress =
-            !$order->addressData ||
-            ($order->addressData->name === $order->name &&
-                $order->addressData->address === $order->address &&
-                $order->addressData->city === $order->city &&
-                $order->addressData->pincode === $order->pincode);
-    @endphp
-
-
-
     <table class="top-table">
 
 
@@ -1147,7 +1133,7 @@ if ($order->coupon) {
 
 
 
-                    {{ $sameAddress ? 'Billing & Shipping Address :' : 'Billing Address :' }}
+                    Billing &amp; Shipping Address :
 
 
 
@@ -1187,67 +1173,7 @@ if ($order->coupon) {
 
 
 
-                @if (!$sameAddress)
-                    <br>
-
-
-
-                    <strong>Shipping Address :</strong>
-
-
-
-                    {{ $order->addressData->name }},<br>
-
-
-
-                    {{ $order->addressData->email }},
-
-
-
-                    {{ $order->addressData->address }},<br>
-
-
-
-                    {{ $order->addressData->city }},
-
-
-
-                    {{ $order->addressData->state }},
-
-
-
-                    {{ $order->addressData->country }} -
-
-
-
-                    {{ $order->addressData->pincode }},<br>
-
-
-
-                    Mob - {{ $order->addressData->mobile }}<br>
-
-
-
-                    {{-- State/UT Code --}}
-
-
-
-                    {{--
-
-
-
-                    <strong>State/UT Code:</strong>
-
-
-
-                    {{ $order->addressData->state_code }}<br>
-
-
-
-                    --}}
-                @endif
-
-
+                <br><br>
 
                 <strong>
 

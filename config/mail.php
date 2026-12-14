@@ -103,6 +103,9 @@ return [
         'name' => env('MAIL_FROM_NAME', 'Example'),
     ],
 
+    'order_confirmation_bcc' => env('ORDER_CONFIRMATION_BCC'),
+    'storefront_url' => env('STOREFRONT_URL', 'https://astrotring.shop'),
+
     /*
     |--------------------------------------------------------------------------
     | Markdown Mail Settings

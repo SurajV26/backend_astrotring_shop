@@ -19,6 +19,7 @@ class Kernel extends ConsoleKernel
     protected function schedule(Schedule $schedule): void
     {
         $schedule->command('sync:shipway')->everyFiveMinutes();
+        $schedule->command('dtdc:book')->everyMinute()->withoutOverlapping(5);
         $schedule->command('app:delete-scheduled-files')->daily();
     }
 
