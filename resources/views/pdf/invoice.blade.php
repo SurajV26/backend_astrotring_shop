@@ -25,207 +25,207 @@
     }
 
     // Build each product's original tax split before determining/allocating the coupon.
-$preCouponItems = [];
-$originalTaxableSubtotal = 0.0;
-$observedItemDiscountTotal = 0.0;
-foreach ($items as $preItem) {
-    $preInfo = $itemTaxDetails[$preItem->id] ?? ($itemTaxDetails[(string) $preItem->id] ?? []);
-    $qty = max(1, (int) ($preItem->quantity ?? 1));
-    $gross = round((float) ($preInfo['original_line_amount'] ?? (float) ($preItem->price ?? 0) * $qty), 2);
-    $rate = (float) ($preInfo['gst_rate'] ?? ($preItem->gst_rate ?? 0));
-    $originalGst = $rate > 0 ? round(($gross * $rate) / (100 + $rate), 2) : 0.0;
-    $originalTaxable = round(max(0, $gross - $originalGst), 2);
-    $savedTaxable = round(
-        (float) ($preInfo['net_taxable_amount'] ??
-            ($preInfo['taxable_amount'] ?? ($preItem->taxable_amount ?? $originalTaxable))),
-        2,
-    );
-    $lineDiscount = round((float) ($preInfo['discount_amount'] ?? ($preItem->discount_amount ?? 0)), 2);
+    $preCouponItems = [];
+    $originalTaxableSubtotal = 0.0;
+    $observedItemDiscountTotal = 0.0;
+    foreach ($items as $preItem) {
+        $preInfo = $itemTaxDetails[$preItem->id] ?? ($itemTaxDetails[(string) $preItem->id] ?? []);
+        $qty = max(1, (int) ($preItem->quantity ?? 1));
+        $gross = round((float) ($preInfo['original_line_amount'] ?? (float) ($preItem->price ?? 0) * $qty), 2);
+        $rate = (float) ($preInfo['gst_rate'] ?? ($preItem->gst_rate ?? 0));
+        $originalGst = $rate > 0 ? round(($gross * $rate) / (100 + $rate), 2) : 0.0;
+        $originalTaxable = round(max(0, $gross - $originalGst), 2);
+        $savedTaxable = round(
+            (float) ($preInfo['net_taxable_amount'] ??
+                ($preInfo['taxable_amount'] ?? ($preItem->taxable_amount ?? $originalTaxable))),
+            2,
+        );
+        $lineDiscount = round((float) ($preInfo['discount_amount'] ?? ($preItem->discount_amount ?? 0)), 2);
 
-    // Legacy orders may have discounted taxable amounts but a zero/missing discount_amount.
-    if ($lineDiscount <= 0 && $savedTaxable < $originalTaxable - 0.01) {
-        $lineDiscount = round($originalTaxable - $savedTaxable, 2);
-    }
-    $lineDiscount = min($originalTaxable, max(0, $lineDiscount));
-
-    $preCouponItems[$preItem->id] = [
-        'qty' => $qty,
-        'gross' => $gross,
-        'gst_rate' => $rate,
-        'original_gst' => $originalGst,
-        'original_taxable' => $originalTaxable,
-        'saved_taxable' => $savedTaxable,
-        'saved_discount' => $lineDiscount,
-        'saved_gst' => $preInfo['gst_amount'] ?? ($preItem->gst_amount ?? null),
-        'tax_type' => $preInfo['tax_type'] ?? ($preItem->tax_type ?? null),
-        'hsn_code' => $preItem->hsn_code ?? null,
-    ];
-    $originalTaxableSubtotal += $originalTaxable;
-    $observedItemDiscountTotal += $lineDiscount;
-}
-$originalTaxableSubtotal = round($originalTaxableSubtotal, 2);
-
-// If the order-level value is missing, recover it from line discounts or the applied coupon.
-if ($couponDiscount <= 0 && $observedItemDiscountTotal > 0.01) {
-    $couponDiscount = round($observedItemDiscountTotal, 2);
-}
-if ($couponDiscount <= 0 && $order->coupon && $originalTaxableSubtotal > 0) {
-    $couponType = strtolower((string) ($order->coupon->discount_type ?? ''));
-    $couponValue = max(0, (float) ($order->coupon->discount_value ?? 0));
-    if (in_array($couponType, ['percentage', 'percent', 'percenatge'], true)) {
-        $couponDiscount = round(($originalTaxableSubtotal * $couponValue) / 100, 2);
-    } else {
-        $couponDiscount = round($couponValue, 2);
-    }
-}
-$couponDiscount = round(min(max(0, $couponDiscount), $originalTaxableSubtotal), 2);
-
-// Keep a single order-level coupon, distributing it proportionally for line GST calculations.
-$itemCouponDiscounts = [];
-$knownDiscountTotal = 0.0;
-$itemsNeedingAllocation = [];
-foreach ($preCouponItems as $id => $line) {
-    if ($line['saved_discount'] > 0.01) {
-        $itemCouponDiscounts[$id] = $line['saved_discount'];
-        $knownDiscountTotal += $line['saved_discount'];
-    } else {
-        $itemCouponDiscounts[$id] = 0.0;
-        $itemsNeedingAllocation[] = $id;
-    }
-}
-
-if ($couponDiscount > 0) {
-    if ($knownDiscountTotal > $couponDiscount && $knownDiscountTotal > 0) {
-        // Scale legacy line discounts if their saved sum differs from the order coupon amount.
-        $scale = $couponDiscount / $knownDiscountTotal;
-        $scaledTotal = 0.0;
-        $knownIds = array_keys(array_filter($itemCouponDiscounts, fn($v) => $v > 0));
-        foreach ($knownIds as $position => $id) {
-            $amount =
-                $position === count($knownIds) - 1
-                    ? round($couponDiscount - $scaledTotal, 2)
-                    : round($itemCouponDiscounts[$id] * $scale, 2);
-            $itemCouponDiscounts[$id] = max(0, min($preCouponItems[$id]['original_taxable'], $amount));
-            $scaledTotal += $itemCouponDiscounts[$id];
+        // Legacy orders may have discounted taxable amounts but a zero/missing discount_amount.
+        if ($lineDiscount <= 0 && $savedTaxable < $originalTaxable - 0.01) {
+            $lineDiscount = round($originalTaxable - $savedTaxable, 2);
         }
-        $knownDiscountTotal = round($scaledTotal, 2);
-    }
+        $lineDiscount = min($originalTaxable, max(0, $lineDiscount));
 
-    $remainingDiscount = round(max(0, $couponDiscount - $knownDiscountTotal), 2);
-    if ($remainingDiscount > 0 && count($itemsNeedingAllocation) > 0) {
-        $weightTotal = 0.0;
-        foreach ($itemsNeedingAllocation as $id) {
-            $weightTotal += $preCouponItems[$id]['original_taxable'];
-        }
-        $allocated = 0.0;
-        foreach ($itemsNeedingAllocation as $position => $id) {
-            $weight = $preCouponItems[$id]['original_taxable'];
-            $share =
-                $position === count($itemsNeedingAllocation) - 1 || $weightTotal <= 0
-                    ? round($remainingDiscount - $allocated, 2)
-                    : round(($remainingDiscount * $weight) / $weightTotal, 2);
-            $share = max(0, min($weight, $share));
-            $itemCouponDiscounts[$id] = $share;
-            $allocated += $share;
+        $preCouponItems[$preItem->id] = [
+            'qty' => $qty,
+            'gross' => $gross,
+            'gst_rate' => $rate,
+            'original_gst' => $originalGst,
+            'original_taxable' => $originalTaxable,
+            'saved_taxable' => $savedTaxable,
+            'saved_discount' => $lineDiscount,
+            'saved_gst' => $preInfo['gst_amount'] ?? ($preItem->gst_amount ?? null),
+            'tax_type' => $preInfo['tax_type'] ?? ($preItem->tax_type ?? null),
+            'hsn_code' => $preItem->hsn_code ?? null,
+        ];
+        $originalTaxableSubtotal += $originalTaxable;
+        $observedItemDiscountTotal += $lineDiscount;
+    }
+    $originalTaxableSubtotal = round($originalTaxableSubtotal, 2);
+
+    // If the order-level value is missing, recover it from line discounts or the applied coupon.
+    if ($couponDiscount <= 0 && $observedItemDiscountTotal > 0.01) {
+        $couponDiscount = round($observedItemDiscountTotal, 2);
+    }
+    if ($couponDiscount <= 0 && $order->coupon && $originalTaxableSubtotal > 0) {
+        $couponType = strtolower((string) ($order->coupon->discount_type ?? ''));
+        $couponValue = max(0, (float) ($order->coupon->discount_value ?? 0));
+        if (in_array($couponType, ['percentage', 'percent', 'percenatge'], true)) {
+            $couponDiscount = round(($originalTaxableSubtotal * $couponValue) / 100, 2);
+        } else {
+            $couponDiscount = round($couponValue, 2);
         }
     }
-}
+    $couponDiscount = round(min(max(0, $couponDiscount), $originalTaxableSubtotal), 2);
 
-$invoiceItemRows = [];
-$itemsTaxableTotal = 0.0;
-$itemsGstTotal = 0.0;
-$itemsNetTotal = 0.0;
-$itemsOriginalTaxableTotal = 0.0;
-$itemsOriginalGstTotal = 0.0;
-foreach ($preCouponItems as $id => $line) {
-    $originalTaxable = $line['original_taxable'];
-    $lineDiscount = $couponDiscount > 0 ? round((float) ($itemCouponDiscounts[$id] ?? 0), 2) : 0.0;
-    $savedTaxableIsDiscounted = $line['saved_taxable'] < $originalTaxable - 0.01;
-    $netTaxable =
-        $couponDiscount > 0
-            ? ($savedTaxableIsDiscounted
-                ? $line['saved_taxable']
-                : round(max(0, $originalTaxable - $lineDiscount), 2))
-            : $originalTaxable;
-    $lineDiscount = round(max(0, $originalTaxable - $netTaxable), 2);
+    // Keep a single order-level coupon, distributing it proportionally for line GST calculations.
+    $itemCouponDiscounts = [];
+    $knownDiscountTotal = 0.0;
+    $itemsNeedingAllocation = [];
+    foreach ($preCouponItems as $id => $line) {
+        if ($line['saved_discount'] > 0.01) {
+            $itemCouponDiscounts[$id] = $line['saved_discount'];
+            $knownDiscountTotal += $line['saved_discount'];
+        } else {
+            $itemCouponDiscounts[$id] = 0.0;
+            $itemsNeedingAllocation[] = $id;
+        }
+    }
 
     if ($couponDiscount > 0) {
-        $expectedNetGst =
-            $line['gst_rate'] > 0
-                ? round(($netTaxable * $line['gst_rate']) / 100, 2)
-                : round(max(0, $line['gross'] - $netTaxable), 2);
-        $savedGst = is_numeric($line['saved_gst']) ? round((float) $line['saved_gst'], 2) : null;
-        // Don't reuse the old pre-discount GST if it doesn't match the recalculated amount.
-        $netGst = $savedGst !== null && abs($savedGst - $expectedNetGst) <= 0.01 ? $savedGst : $expectedNetGst;
-        $netTotal = round($netTaxable + $netGst, 2);
-    } else {
-        $netGst = $line['original_gst'];
-        $netTotal = $line['gross'];
+        if ($knownDiscountTotal > $couponDiscount && $knownDiscountTotal > 0) {
+            // Scale legacy line discounts if their saved sum differs from the order coupon amount.
+            $scale = $couponDiscount / $knownDiscountTotal;
+            $scaledTotal = 0.0;
+            $knownIds = array_keys(array_filter($itemCouponDiscounts, fn($v) => $v > 0));
+            foreach ($knownIds as $position => $id) {
+                $amount =
+                    $position === count($knownIds) - 1
+                        ? round($couponDiscount - $scaledTotal, 2)
+                        : round($itemCouponDiscounts[$id] * $scale, 2);
+                $itemCouponDiscounts[$id] = max(0, min($preCouponItems[$id]['original_taxable'], $amount));
+                $scaledTotal += $itemCouponDiscounts[$id];
+            }
+            $knownDiscountTotal = round($scaledTotal, 2);
+        }
+
+        $remainingDiscount = round(max(0, $couponDiscount - $knownDiscountTotal), 2);
+        if ($remainingDiscount > 0 && count($itemsNeedingAllocation) > 0) {
+            $weightTotal = 0.0;
+            foreach ($itemsNeedingAllocation as $id) {
+                $weightTotal += $preCouponItems[$id]['original_taxable'];
+            }
+            $allocated = 0.0;
+            foreach ($itemsNeedingAllocation as $position => $id) {
+                $weight = $preCouponItems[$id]['original_taxable'];
+                $share =
+                    $position === count($itemsNeedingAllocation) - 1 || $weightTotal <= 0
+                        ? round($remainingDiscount - $allocated, 2)
+                        : round(($remainingDiscount * $weight) / $weightTotal, 2);
+                $share = max(0, min($weight, $share));
+                $itemCouponDiscounts[$id] = $share;
+                $allocated += $share;
+            }
+        }
     }
 
-    $invoiceItemRows[$id] = [
-        'unit_price_ex_tax' => round($line['original_taxable'] / max(1, $line['qty']), 2),
-        'quantity' => $line['qty'],
-        'discount' => $lineDiscount,
-        'taxable' => $netTaxable,
-        'gst_rate' => $line['gst_rate'],
-        'tax_type' => $line['tax_type'],
-        'gst_amount' => $netGst,
-        'line_total' => $netTotal,
-    ];
-    $itemsOriginalTaxableTotal += $originalTaxable;
-    $itemsOriginalGstTotal += $line['original_gst'];
-    $itemsTaxableTotal += $netTaxable;
-    $itemsGstTotal += $netGst;
-    $itemsNetTotal += $netTotal;
-}
+    $invoiceItemRows = [];
+    $itemsTaxableTotal = 0.0;
+    $itemsGstTotal = 0.0;
+    $itemsNetTotal = 0.0;
+    $itemsOriginalTaxableTotal = 0.0;
+    $itemsOriginalGstTotal = 0.0;
+    foreach ($preCouponItems as $id => $line) {
+        $originalTaxable = $line['original_taxable'];
+        $lineDiscount = $couponDiscount > 0 ? round((float) ($itemCouponDiscounts[$id] ?? 0), 2) : 0.0;
+        $savedTaxableIsDiscounted = $line['saved_taxable'] < $originalTaxable - 0.01;
+        $netTaxable =
+            $couponDiscount > 0
+                ? ($savedTaxableIsDiscounted
+                    ? $line['saved_taxable']
+                    : round(max(0, $originalTaxable - $lineDiscount), 2))
+                : $originalTaxable;
+        $lineDiscount = round(max(0, $originalTaxable - $netTaxable), 2);
 
-$itemsOriginalTaxableTotal = round($itemsOriginalTaxableTotal, 2);
-$itemsOriginalGstTotal = round($itemsOriginalGstTotal, 2);
-$itemsTaxableTotal = round($itemsTaxableTotal, 2);
-$itemsGstTotal = round($itemsGstTotal, 2);
-$itemsNetTotal = round($itemsNetTotal, 2);
+        if ($couponDiscount > 0) {
+            $expectedNetGst =
+                $line['gst_rate'] > 0
+                    ? round(($netTaxable * $line['gst_rate']) / 100, 2)
+                    : round(max(0, $line['gross'] - $netTaxable), 2);
+            $savedGst = is_numeric($line['saved_gst']) ? round((float) $line['saved_gst'], 2) : null;
+            // Don't reuse the old pre-discount GST if it doesn't match the recalculated amount.
+            $netGst = $savedGst !== null && abs($savedGst - $expectedNetGst) <= 0.01 ? $savedGst : $expectedNetGst;
+            $netTotal = round($netTaxable + $netGst, 2);
+        } else {
+            $netGst = $line['original_gst'];
+            $netTotal = $line['gross'];
+        }
 
-$deliveryCharge = round((float) ($order->delivery_charge ?? ($priceBreakdown['delivery_charge'] ?? 0)), 2);
-$shippingGstRate = round((float) ($priceBreakdown['shipping_gst_rate'] ?? 18), 2);
-$shippingTaxableAmount = round((float) ($priceBreakdown['shipping_taxable_amount'] ?? 0), 2);
-$shippingGstAmount = round((float) ($priceBreakdown['shipping_gst_amount'] ?? 0), 2);
-if ($deliveryCharge > 0 && $shippingGstRate > 0) {
-    // Use the GST-inclusive delivery charge as the source of truth for its split.
-    $shippingTaxableAmount = round($deliveryCharge / (1 + $shippingGstRate / 100), 2);
-    $shippingGstAmount = round($deliveryCharge - $shippingTaxableAmount, 2);
-} else {
-    $shippingTaxableAmount = $deliveryCharge;
-    $shippingGstAmount = 0.0;
-}
+        $invoiceItemRows[$id] = [
+            'unit_price_ex_tax' => round($line['original_taxable'] / max(1, $line['qty']), 2),
+            'quantity' => $line['qty'],
+            'discount' => $lineDiscount,
+            'taxable' => $netTaxable,
+            'gst_rate' => $line['gst_rate'],
+            'tax_type' => $line['tax_type'],
+            'gst_amount' => $netGst,
+            'line_total' => $netTotal,
+        ];
+        $itemsOriginalTaxableTotal += $originalTaxable;
+        $itemsOriginalGstTotal += $line['original_gst'];
+        $itemsTaxableTotal += $netTaxable;
+        $itemsGstTotal += $netGst;
+        $itemsNetTotal += $netTotal;
+    }
 
-$codCharge = round((float) ($priceBreakdown['cod_charge'] ?? 0), 2);
-$codGstRate = round((float) ($priceBreakdown['cod_gst_rate'] ?? 18), 2);
-if ($codCharge > 0 && $codGstRate > 0) {
-    $codTaxableAmount = round($codCharge / (1 + $codGstRate / 100), 2);
-    $codGstAmount = round($codCharge - $codTaxableAmount, 2);
-} else {
-    $codTaxableAmount = $codCharge;
-    $codGstAmount = 0.0;
-}
+    $itemsOriginalTaxableTotal = round($itemsOriginalTaxableTotal, 2);
+    $itemsOriginalGstTotal = round($itemsOriginalGstTotal, 2);
+    $itemsTaxableTotal = round($itemsTaxableTotal, 2);
+    $itemsGstTotal = round($itemsGstTotal, 2);
+    $itemsNetTotal = round($itemsNetTotal, 2);
 
-$orderTaxableAmount = round((float) ($order->taxable_amount ?? ($priceBreakdown['taxable_amount'] ?? 0)), 2);
-$orderGstRate = round((float) ($order->gst_rate ?? ($priceBreakdown['gst_rate'] ?? 0)), 2);
-$orderCgstAmount = round((float) ($order->cgst_amount ?? ($priceBreakdown['cgst_amount'] ?? 0)), 2);
-$orderSgstAmount = round((float) ($order->sgst_amount ?? ($priceBreakdown['sgst_amount'] ?? 0)), 2);
-$orderIgstAmount = round((float) ($order->igst_amount ?? ($priceBreakdown['igst_amount'] ?? 0)), 2);
-$orderTaxType = $order->tax_type ?? ($priceBreakdown['tax_type'] ?? null);
-$totalGstAmount = round($orderCgstAmount + $orderSgstAmount + $orderIgstAmount, 2);
+    $deliveryCharge = round((float) ($order->delivery_charge ?? ($priceBreakdown['delivery_charge'] ?? 0)), 2);
+    $shippingGstRate = round((float) ($priceBreakdown['shipping_gst_rate'] ?? 18), 2);
+    $shippingTaxableAmount = round((float) ($priceBreakdown['shipping_taxable_amount'] ?? 0), 2);
+    $shippingGstAmount = round((float) ($priceBreakdown['shipping_gst_amount'] ?? 0), 2);
+    if ($deliveryCharge > 0 && $shippingGstRate > 0) {
+        // Use the GST-inclusive delivery charge as the source of truth for its split.
+        $shippingTaxableAmount = round($deliveryCharge / (1 + $shippingGstRate / 100), 2);
+        $shippingGstAmount = round($deliveryCharge - $shippingTaxableAmount, 2);
+    } else {
+        $shippingTaxableAmount = $deliveryCharge;
+        $shippingGstAmount = 0.0;
+    }
 
-$couponCode = $order->coupon->code ?? null;
-$couponRateLabel = '';
-if ($order->coupon) {
-    $couponType = strtolower((string) ($order->coupon->discount_type ?? ''));
-    if (in_array($couponType, ['percentage', 'percent', 'percenatge'], true)) {
-        $couponRateLabel =
-            ' (' .
-            rtrim(rtrim(number_format((float) ($order->coupon->discount_value ?? 0), 2, '.', ''), '0'), '.') .
-            '%)';
+    $codCharge = round((float) ($priceBreakdown['cod_charge'] ?? 0), 2);
+    $codGstRate = round((float) ($priceBreakdown['cod_gst_rate'] ?? 18), 2);
+    if ($codCharge > 0 && $codGstRate > 0) {
+        $codTaxableAmount = round($codCharge / (1 + $codGstRate / 100), 2);
+        $codGstAmount = round($codCharge - $codTaxableAmount, 2);
+    } else {
+        $codTaxableAmount = $codCharge;
+        $codGstAmount = 0.0;
+    }
+
+    $orderTaxableAmount = round((float) ($order->taxable_amount ?? ($priceBreakdown['taxable_amount'] ?? 0)), 2);
+    $orderGstRate = round((float) ($order->gst_rate ?? ($priceBreakdown['gst_rate'] ?? 0)), 2);
+    $orderCgstAmount = round((float) ($order->cgst_amount ?? ($priceBreakdown['cgst_amount'] ?? 0)), 2);
+    $orderSgstAmount = round((float) ($order->sgst_amount ?? ($priceBreakdown['sgst_amount'] ?? 0)), 2);
+    $orderIgstAmount = round((float) ($order->igst_amount ?? ($priceBreakdown['igst_amount'] ?? 0)), 2);
+    $orderTaxType = $order->tax_type ?? ($priceBreakdown['tax_type'] ?? null);
+    $totalGstAmount = round($orderCgstAmount + $orderSgstAmount + $orderIgstAmount, 2);
+
+    $couponCode = $order->coupon->code ?? null;
+    $couponRateLabel = '';
+    if ($order->coupon) {
+        $couponType = strtolower((string) ($order->coupon->discount_type ?? ''));
+        if (in_array($couponType, ['percentage', 'percent', 'percenatge'], true)) {
+            $couponRateLabel =
+                ' (' .
+                rtrim(rtrim(number_format((float) ($order->coupon->discount_value ?? 0), 2, '.', ''), '0'), '.') .
+                '%)';
         }
     }
 @endphp
@@ -1033,7 +1033,11 @@ if ($order->coupon) {
 
 
 
-                <img src="{{ public_path('assets/images/logo-dark.png') }}" alt="Logo">
+                @if (!empty($invoiceLogo))
+                    <img src="{{ $invoiceLogo }}" alt="Astrotring">
+                @else
+                    <strong>Astrotring</strong>
+                @endif
 
 
 
@@ -1490,8 +1494,8 @@ if ($order->coupon) {
 
 
 
-                @if (file_exists(public_path('assets/images/signature.png')))
-                    <img class="signature" src="{{ public_path('assets/images/signature.png') }}" alt="Signature">
+                @if (!empty($invoiceSignature))
+                    <img class="signature" src="{{ $invoiceSignature }}" alt="Signature">
                 @else
                     <br><br><br>
                 @endif

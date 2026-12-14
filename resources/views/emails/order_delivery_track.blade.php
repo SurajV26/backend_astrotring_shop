@@ -76,9 +76,7 @@
                                 @endforeach
                             </table>
 
-                            @if ($invoiceAttached)
-                                <p style="margin:16px 0 0;color:#57534e;font-size:13px;">Your invoice is attached.</p>
-                            @endif
+                            <p style="margin:16px 0 0;color:#57534e;font-size:13px;">Your invoice is attached as a PDF.</p>
                         </td>
                     </tr>
                 </table>
