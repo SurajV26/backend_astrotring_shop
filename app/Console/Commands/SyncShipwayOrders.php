@@ -14,6 +14,10 @@ class SyncShipwayOrders extends Command
     public function handle()
     {
         $orders = Order::whereNull('awb_code')
+            ->whereNotExists(function ($query) {
+                $query->selectRaw('1')->from('dtdc_shipments')
+                    ->whereColumn('dtdc_shipments.order_id', 'orders.id');
+            })
             ->whereIn('shipping_status', ['pending','created'])
             ->limit(20)
             ->get();

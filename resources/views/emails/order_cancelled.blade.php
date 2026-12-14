@@ -29,7 +29,7 @@
                             <h3 style="color:#c62828;margin:0;">Your Order Has Been Cancelled</h3>
 
                             <p style="color:#555;font-size:14px;">
-                                Hi <b>{{ $order->user->name }}</b>,<br><br>
+                                Hi <b>{{ $order->name ?: ($order->user?->name ?: 'Customer') }}</b>,<br><br>
 
                                 Your order <b>#{{ $order->order_number }}</b> has been successfully cancelled.
                             </p>
@@ -37,39 +37,14 @@
                         </td>
                     </tr>
 
-                    <!-- REFUND BREAKDOWN -->
-                    <tr>
-                        <td style="padding:15px;">
-
-                            <h3 style="color:#c62828;">💰 Refund Details</h3>
-
-                            <table width="100%"
-                                style="background:#fff5f5;border-radius:10px;padding:15px;font-size:14px;">
-
-                                <tr>
-                                    <td>Wallet Amount Used</td>
-                                    <td align="right"><b>₹{{ $order->wallet_used }}</b></td>
-                                </tr>
-
-                                <tr>
-                                    <td>Online Payment</td>
-                                    <td align="right"><b>₹{{ $order->paid_amount }}</b></td>
-                                </tr>
-
-                            </table>
-
-                            <p style="margin-top:10px;color:#555;font-size:13px;line-height:1.6;">
-                                ✔ ₹{{ $order->wallet_used }} has been <b>instantly credited back to your
-                                    wallet</b>.<br><br>
-
-                                ⏳ ₹{{ $order->paid_amount }} will be <b>refunded to your original payment method</b>
-                                (via Razorpay).<br><br>
-
-                                🕒 This may take <b>24–48 hours</b> depending on your bank.
-                            </p>
-
-                        </td>
-                    </tr>
+                    @php($walletRefund = $order->walletTransactions->where('source', 'order_cancel')->sum('amount'))
+                    @if ($walletRefund > 0)
+                        <tr>
+                            <td style="padding:15px;color:#555;font-size:14px;">
+                                <strong>Refund:</strong> ₹{{ number_format($walletRefund, 2) }} was credited to your Astrotring wallet.
+                            </td>
+                        </tr>
+                    @endif
 
                     <!-- PRODUCTS -->
                     <tr>
@@ -81,8 +56,9 @@
                                 <tr>
 
                                     <td width="70">
-                                        <img src="{{ env('APP_URL') }}/storage/product/{{ $item->product->image }}"
-                                            width="60" style="border-radius:6px;">
+                                        @if ($image = $item->product_image ?: $item->product?->image)
+                                            <img src="{{ asset('storage/product/'.$image) }}" width="60" style="border-radius:6px;">
+                                        @endif
                                     </td>
 
                                     <td style="font-size:13px;">

@@ -14,45 +14,71 @@ use App\Models\Order;
 use App\Models\OrderItem;
 use App\Models\Payment;
 use App\Models\Product;
+use App\Services\DtdcShipping;
+use App\Services\StoreInvoiceSequence;
+use App\Services\StoreOrderCancellation;
+use App\Services\OrderCancellationException;
+
 class StoreCodOrderController extends Controller
 {
     public function placeOrder(Request $request)
+    {
+        return $this->checkout($request);
+    }
+
+    public function placeLocalTestOrder(Request $request)
+    {
+        abort_unless(app()->environment('local'), 404);
+        $productSelection = $request->validate([
+            'product_id' => 'required|integer|exists:products,id',
+            'quantity' => 'sometimes|required|integer|min:1',
+            'ratti' => 'nullable|numeric|min:0.01',
+        ]);
+
+        return $this->checkout($request, $productSelection);
+    }
+
+    private function checkout(Request $request, ?array $productSelection = null)
     {
         DB::beginTransaction();
         try {
             $user = $request->user();
             $request->validate([
                 'coupon_code' => 'nullable|string',
-                'address_id' => 'required|exists:alternative_addresses,id',
+                'address_id' => $productSelection === null
+                    ? 'required|exists:alternative_addresses,id'
+                    : 'nullable|integer|exists:alternative_addresses,id',
                 'adgebra_tracking_id' => 'nullable|uuid',
             ]);
-            $address = AlternativeAddress::where('id', $request->address_id)
-                ->where('user_id', $user->id)
+            $address = AlternativeAddress::where('user_id', $user->id)
+                ->when($request->filled('address_id'), fn ($query) => $query->whereKey($request->address_id),
+                    fn ($query) => $query->orderByDesc('by_default')->orderByDesc('id'))
                 ->first();
             if (!$address) {
                 throw new \Exception('Invalid delivery address');
             }
-            $cart = Cart::where('user_id', $user->id)->first();
-            if (!$cart) {
-                throw new \Exception('Cart not found');
+            if ($productSelection === null) {
+                $cart = Cart::where('user_id', $user->id)->lockForUpdate()->first();
+                if (!$cart) {
+                    throw new \Exception('Cart not found');
+                }
+                $items = CartItem::where('cart_id', $cart->id)->lockForUpdate()->get();
+                if ($items->isEmpty()) {
+                    throw new \Exception('Cart empty');
+                }
+                $products = Product::whereIn('id', $items->pluck('product_id')->unique())
+                    ->orderBy('id')->lockForUpdate()->get()->keyBy('id');
+            } else {
+                $product = Product::with('category')->lockForUpdate()->findOrFail($productSelection['product_id']);
+                $products = collect([$product->id => $product]);
+                $items = collect([$this->localOrderItem($product, $productSelection)]);
             }
-            $items = CartItem::where('cart_id', $cart->id)->get();
-            if ($items->isEmpty()) {
-                throw new \Exception('Cart empty');
-            }
-            /*
-             * Lock all products before calculating price/stock/tax.
-             */
-            $productIds = $items->pluck('product_id')->unique();
-            $products = Product::whereIn('id', $productIds)
-                ->lockForUpdate()
-                ->get()
-                ->keyBy('id');
             /*
              * Use integer paise for all money calculations.
              * This avoids floating-point errors such as 99.9999999.
              */
             $subtotalCents = 0;
+            $requestedQuantities = $items->groupBy('product_id')->map(fn ($lines) => (int) $lines->sum('quantity'));
             foreach ($items as $item) {
                 $product = $products[$item->product_id] ?? null;
                 if (!$product) {
@@ -69,7 +95,7 @@ class StoreCodOrderController extends Controller
                 if ($stockQty <= 0) {
                     throw new \Exception($product->name . ' out of stock');
                 }
-                if ($quantity > $stockQty) {
+                if ($requestedQuantities[$item->product_id] > $stockQty) {
                     throw new \Exception(
                         $product->name . ' only ' . $stockQty . ' left in stock'
                     );
@@ -324,19 +350,7 @@ class StoreCodOrderController extends Controller
             /*
              * Invoice number
              */
-            $start = (int) env('INVOICE_START_NUMBER', 1);
-            $usedNumbers = Order::whereNotNull('invoice_sequence')
-                ->orderBy('invoice_sequence')
-                ->pluck('invoice_sequence')
-                ->toArray();
-            $nextInvoiceSequence = $start;
-            foreach ($usedNumbers as $number) {
-                if ((int) $number === $nextInvoiceSequence) {
-                    $nextInvoiceSequence++;
-                } elseif ((int) $number > $nextInvoiceSequence) {
-                    break;
-                }
-            }
+            $nextInvoiceSequence = app(StoreInvoiceSequence::class)->reserve();
             /*
              * ORDER MASTER RECORD
              */
@@ -597,7 +611,10 @@ class StoreCodOrderController extends Controller
                 'box_breadth' => $this->formatDecimal($maxBreadth),
                 'box_height' => $this->formatDecimal($totalHeight),
             ]);
-            CartItem::where('cart_id', $cart->id)->delete();
+            if ($productSelection === null) {
+                CartItem::whereKey($items->modelKeys())->delete();
+            }
+            app(DtdcShipping::class)->queueBooking($order, true);
             DB::commit();
             $order->refresh()->load([
                 'items',
@@ -669,6 +686,32 @@ class StoreCodOrderController extends Controller
             ], 422);
         }
     }
+    private function localOrderItem(Product $product, array $selection): CartItem
+    {
+        $ratti = null;
+        $price = $product->after_price;
+        if ($product->category && str_starts_with(strtoupper($product->category->code), 'GEM')) {
+            $options = collect($product->ratti_options ?? []);
+            $option = isset($selection['ratti'])
+                ? $options->first(fn ($item) => (float) $item['ratti'] === (float) $selection['ratti'])
+                : $options->first();
+            if (!$option) {
+                throw new \Exception('Select a valid ratti for this product');
+            }
+            $ratti = $option['ratti'];
+            $price = $option['ratti_afterPrice'];
+        }
+
+        $quantity = $selection['quantity'] ?? 1;
+        return new CartItem([
+            'product_id' => $product->id,
+            'quantity' => $quantity,
+            'ratti' => $ratti,
+            'price_at_time' => $price,
+            'total_price' => $this->formatCents($this->moneyToCents($price) * $quantity),
+        ]);
+    }
+
     public function getCodCharge()
     {
         return response()->json([
@@ -676,75 +719,23 @@ class StoreCodOrderController extends Controller
             'cod_charge' => (float) config('services.cod_charge')
         ]);
     }
-    public function cancelCodOrder(Request $request, $id)
+    public function cancelCodOrder(Request $request, $id, StoreOrderCancellation $cancellation)
     {
         $request->validate([
             'cancel_reason' => 'required|array|min:1',
             'cancel_reason.*' => 'string|max:255',
         ]);
         $cancelReason = implode(', ', $request->cancel_reason);
-        DB::beginTransaction();
         try {
-            $user = auth()->user();
-            $order = Order::where('id', $id)
-                ->where('user_id', $user->id)
-                ->with('items')
-                ->firstOrFail();
-            if ($order->status == 'cancelled') {
-                return response()->json([
-                    'status' => false,
-                    'message' => 'Order already cancelled'
-                ]);
-            }
-            if (in_array($order->status, ['shipped', 'delivered'])) {
-                return response()->json([
-                    'status' => false,
-                    'message' => 'Order cannot be cancelled now'
-                ]);
-            }
-            // STOCK WAPAS ADD
-            foreach ($order->items as $item) {
-                $product = Product::where('id', $item->product_id)
+            $order = DB::transaction(function () use ($request, $id, $cancelReason, $cancellation) {
+                $order = Order::where('id', $id)
+                    ->where('user_id', $request->user()->id)
                     ->lockForUpdate()
-                    ->first();
-                if ($product) {
-                    $newStock = $product->stock_qty + $item->quantity;
-                    $status = 'in_stock';
-                    if ($newStock == 0) {
-                        $status = 'out_of_stock';
-                    } elseif ($newStock <= 5) {
-                        $status = 'few_left';
-                    }
-                    $product->update([
-                        'stock_qty' => $newStock,
-                        'stock_status' => $status
-                    ]);
-                }
-            }
-            // PAYMENT STATUS UPDATE
-            if ($order->payment_id) {
-                $updated = Payment::where('id', $order->payment_id)
-                    ->update(['payment_status' => 'cancelled']);
-                if (!$updated) {
-                    throw new \Exception('Payment status update failed');
-                }
-            }
-            // ðŸ”¥ COMMISSION UPDATE
-            EmployeeCommission::where(
-                'order_id',
-                $order->id
-            )->update([
-                'status' => 'cancelled'
-            ]);
-            // ORDER STATUS UPDATE
-            $order->update([
-                'status' => 'cancelled',
-                'shipping_status' => 'cancelled',
-                'cancelled_at' => now(),
-                'cancel_reason' => $cancelReason,
-            ]);
-            DB::commit();
-            $order->refresh();
+                    ->firstOrFail();
+                $cancellation->cancel($order, $cancelReason, true);
+                return $order;
+            });
+
             return response()->json([
                 'status' => true,
                 'message' => 'COD order cancelled successfully',
@@ -752,17 +743,20 @@ class StoreCodOrderController extends Controller
                     'order_id' => $order->id,
                     'order_number' => $order->order_number,
                     'status' => 'cancelled',
-                    'cancel_reason'  => $order->cancel_reason,
-                ]
+                    'cancel_reason' => $order->cancel_reason,
+                ],
             ]);
-        } catch (\Exception $e) {
-            DB::rollBack();
-            Log::error('COD CANCEL ERROR', [
-                'message' => $e->getMessage()
-            ]);
+        } catch (OrderCancellationException $e) {
             return response()->json([
                 'status' => false,
-                'message' => $e->getMessage()
+                'message' => $e->getMessage(),
+            ], $e->getCode() === OrderCancellationException::STATUS_CONFLICT ? 200 : 422);
+        } catch (\Exception $e) {
+            Log::error('COD CANCEL ERROR', ['message' => $e->getMessage()]);
+
+            return response()->json([
+                'status' => false,
+                'message' => $e->getMessage(),
             ], 422);
         }
     }

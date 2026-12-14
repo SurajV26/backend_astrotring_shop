@@ -45,5 +45,6 @@ return [
     ],
 
     'cod_charge' => env('COD_CHARGE', 75),
+    'store_invoice_start' => env('INVOICE_START_NUMBER', 1),
     'cod_advance_amount' => env('COD_ADVANCE_AMOUNT', 99),
 ];

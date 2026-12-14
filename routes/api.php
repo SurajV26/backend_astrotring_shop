@@ -2,6 +2,7 @@
 
 use Illuminate\Support\Facades\Route;
 use App\Http\Controllers\Api\AdgebraTrackingController;
+use App\Http\Controllers\Api\DtdcTrackingWebhookController;
 
 use App\Http\Controllers\Api\UserApiController;
 use App\Http\Controllers\Api\AstrologerApiController;
@@ -13,6 +14,7 @@ use App\Http\Controllers\Api\PolicyApiController;
 use App\Http\Controllers\Api\PayoutApiController;
 use App\Http\Controllers\Api\RazorpayPaymentController;
 use App\Http\Controllers\Api\StoreCodOrderController;
+use App\Http\Controllers\Api\StoreDtdcController;
 use App\Http\Controllers\Api\StoreRazorpayPaymentController;
 use App\Http\Controllers\Api\WalletApiController;
 use App\Http\Controllers\Api\StoreWalletApiController;
@@ -42,6 +44,7 @@ use App\Http\Controllers\Api\HoroscopeGenerateController;
 |--------------------------------------------------------------------------
 */
 Route::post('/call/webhook', [EasyGoApiController::class, 'callWebhook']);
+Route::post('/dtdc/tracking/webhook', DtdcTrackingWebhookController::class)->name('dtdc.tracking.webhook');
 
 // USER AUTH
 Route::prefix('user')->group(function () {
@@ -175,6 +178,10 @@ Route::middleware(['auth:sanctum', 'session.timeout'])->group(function () {
     Route::prefix('store')->group(function () {
         // COD
         Route::post('/cod/create-order', [StoreCodOrderController::class, 'placeOrder']);
+        if (app()->environment('local')) {
+            Route::post('/cod/test-order', [StoreCodOrderController::class, 'placeLocalTestOrder'])
+                ->middleware('throttle:10,1');
+        }
         Route::get('/cod-charge', [StoreCodOrderController::class, 'getCodCharge']);
         Route::post('/cod/cancel/{id}', [StoreCodOrderController::class, 'cancelCodOrder']);
         // Route::post('/cod/create-order', [StoreCodOrderController::class, 'createCodOrder']);
@@ -187,6 +194,9 @@ Route::middleware(['auth:sanctum', 'session.timeout'])->group(function () {
         Route::post('/calculate-summary', [StoreRazorpayPaymentController::class, 'calculateSummary']);
         Route::post('/order/cancel/{id}', [StoreRazorpayPaymentController::class, 'cancelOrder']);
         Route::get('/order/{id}', [StoreRazorpayPaymentController::class, 'orderDetails']);
+        Route::get('/order/{id}/tracking', [StoreDtdcController::class, 'tracking'])->whereNumber('id')->middleware('throttle:30,1');
+        Route::get('/order/{id}/epod', [StoreDtdcController::class, 'proofOfDelivery'])->whereNumber('id')->middleware('throttle:10,1');
+        Route::get('/shipping/pincode', [StoreDtdcController::class, 'serviceability'])->middleware('throttle:30,1');
     });
 
     Route::post('/wallet/topup/create-order', [StoreWalletTopupController::class, 'createTopupOrder']);

@@ -182,7 +182,7 @@
 
                 <div class="card-body">
 
-                    <table id="orders-table" class="table table-bordered dt-responsive nowrap w-100">
+                    <table id="orders-table" class="table table-sm table-bordered dt-responsive nowrap align-middle w-100">
 
                         <thead>
 
@@ -369,9 +369,23 @@
 
 
 @section('script')
+    @php
+        $orderErrors = array_filter([session('dtdc_error'), session('error'), ...$errors->all()]);
+        $orderSuccess = session('dtdc_success') ?? session('success');
+    @endphp
     <script type="text/javascript">
         $(document).ready(function() {
-
+            const orderErrors = {{ \Illuminate\Support\Js::from(implode("\n", array_unique($orderErrors))) }};
+            const orderSuccess = {{ \Illuminate\Support\Js::from($orderSuccess) }};
+            if (orderErrors || orderSuccess) {
+                Swal.fire({
+                    icon: orderErrors ? 'error' : 'success',
+                    title: orderErrors ? 'Order action failed' : 'Order updated',
+                    text: orderErrors || orderSuccess,
+                    confirmButtonText: 'OK',
+                    didOpen: () => { Swal.getHtmlContainer().style.whiteSpace = 'pre-line'; }
+                });
+            }
 
             /* =========================================================
              | ORDERS DATATABLE
@@ -412,7 +426,8 @@
                     /* ORDER NUMBER */
                     {
                         data: 'order_no',
-                        name: 'order_number'
+                        name: 'order_number',
+                        responsivePriority: 1
                     },
 
 
@@ -467,6 +482,7 @@
                         data: null,
 
                         className: 'text-center',
+                        responsivePriority: 2,
 
                         orderable: false,
 

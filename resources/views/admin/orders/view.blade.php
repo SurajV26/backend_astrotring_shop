@@ -80,7 +80,7 @@
 
                             <button type="submit" class="btn btn-primary btn-sm">
                                 <i class="fas fa-envelope me-1"></i>
-                                Send Mail
+                                {{ $order->tracking_email_sent_at ? 'Save AWB' : (in_array('shipped', [$order->status, $order->shipping_status], true) ? 'Send Tracking Email' : 'Save AWB') }}
                             </button>
 
                         </form>
@@ -98,18 +98,16 @@
 
                     </div>
 
-                    <div class="text-muted small mt-2">
-                        Placed on {{ optional($order->created_at)->format('d M Y h:i A') }}
+                    <div class="d-flex flex-wrap gap-2 mt-2">
+                        <a href="{{ route('admin.orders.invoice.view', $order->id) }}" target="_blank"
+                            class="btn btn-danger btn-sm">
+                            <i class="fa fa-file-pdf"></i> View PDF
+                        </a>
+
+                        <a href="{{ route('admin.orders.invoice.download', $order->id) }}" class="btn btn-success btn-sm">
+                            <i class="fa fa-download"></i> Download PDF
+                        </a>
                     </div>
-
-                    <a href="{{ route('admin.orders.invoice.view', $order->id) }}" target="_blank"
-                        class="btn btn-danger">
-                        <i class="fa fa-file-pdf"></i> View PDF
-                    </a>
-
-                    <a href="{{ route('admin.orders.invoice.download', $order->id) }}" class="btn btn-success">
-                        <i class="fa fa-download"></i> Download PDF
-                    </a>
 
 
                     {{-- PDF ACTIONS --}}
@@ -162,6 +160,12 @@
     ====================================================================== --}}
     <div class="modal-body pt-4">
 
+        @if ($showDtdc && ($dtdcAction || $order->dtdcShipment || $isDtdc))
+            <section class="border rounded p-3 mb-3">
+                <h5 class="mb-2">DTDC shipment</h5>
+                @include('admin.orders.dtdc-actions', ['action' => $dtdcAction])
+            </section>
+        @endif
 
         {{-- =================================================================
             ORDER STATUS UPDATE
@@ -215,9 +219,10 @@
                                 </label>
 
                                 <select name="status" id="orderStatus" class="form-control select2-class"
-                                    data-placeholder="Select Order Status" required>
+                                    data-placeholder="Select Order Status" @disabled($order->status === 'cancelled') required>
 
                                     @foreach ($statusOptions as $value => $label)
+                                        @continue($value === 'cancelled' && !($showDtdc ?? false) && $order->status !== 'cancelled')
                                         <option value="{{ $value }}"
                                             {{ $order->status === $value ? 'selected' : '' }}>
                                             {{ $label }}
@@ -243,6 +248,7 @@
 
                                 <input type="text" name="cancel_reason" id="cancelReason" class="form-control"
                                     value="{{ $order->cancel_reason ?? '' }}" placeholder="Enter cancellation reason"
+                                    @readonly($order->status === 'cancelled')
                                     maxlength="1000">
 
                             </div>
@@ -253,7 +259,7 @@
                         {{-- UPDATE BUTTON --}}
                         <div class="col-md-3">
 
-                            <button type="submit" class="btn btn-primary w-100">
+                            <button type="submit" class="btn btn-primary w-100" @disabled($order->status === 'cancelled')>
                                 <i class="fas fa-save me-1"></i>
                                 Update Status
                             </button>

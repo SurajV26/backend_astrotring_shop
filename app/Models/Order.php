@@ -4,11 +4,7 @@ namespace App\Models;
 
 use Illuminate\Database\Eloquent\Factories\HasFactory;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Facades\Mail;
-use App\Mail\OrderThankYouMail;
-use App\Mail\OrderDetailsMail;
-use App\Mail\OrderDeliveredMail;
-use App\Mail\OrderCancelledMail;
+use App\Services\StoreOrderMail;
 use Illuminate\Database\Eloquent\Model;
 
 class Order extends Model
@@ -115,6 +111,7 @@ class Order extends Model
         'cancelled_at' => 'datetime',
         'delivered_at' => 'datetime',
         'rto_at' => 'datetime',
+        'tracking_email_sent_at' => 'datetime',
         'created_at' => 'datetime',
         'updated_at' => 'datetime',
     ];
@@ -132,6 +129,11 @@ class Order extends Model
     public function payment()
     {
         return $this->belongsTo(Payment::class);
+    }
+
+    public function dtdcShipment()
+    {
+        return $this->hasOne(DtdcShipment::class);
     }
 
     public function coupon()
@@ -159,110 +161,40 @@ class Order extends Model
 
     protected static function booted()
     {
-        static::created(function ($order) {
-
+        static::created(function (Order $order) {
             DB::afterCommit(function () use ($order) {
-
                 try {
-
-                    $order = $order->fresh()->load([
-                        'user',
-                        'items.product',
-                        'payment'
-                    ]);
-
-                    if (
-                        !$order->email &&
-                        (!$order->user || !$order->user->email)
-                    ) {
-                        \Log::error('Order/User email missing');
-                        return;
+                    $savedOrder = $order->fresh(['user', 'items.product', 'payment']);
+                    if ($savedOrder) {
+                        app(StoreOrderMail::class)->placed($savedOrder);
                     }
-
-                    Mail::to(
-                        $order->email ??
-                        $order->user->email
-                    )->send(
-                        new OrderThankYouMail($order)
-                    );
-
-                    Mail::to(
-                        $order->email ??
-                        $order->user->email
-                    )->send(
-                        new OrderDetailsMail($order)
-                    );
-
-                } catch (\Exception $e) {
-
-                    \Log::error('Order Mail Failed', [
-                        'error' => $e->getMessage()
-                    ]);
+                } catch (\Throwable $exception) {
+                    report($exception);
                 }
             });
         });
 
-        static::updated(function ($order) {
+        static::updated(function (Order $order) {
+            if (!$order->wasChanged(['status', 'shipping_status'])) {
+                return;
+            }
 
-            DB::afterCommit(function () use ($order) {
-
+            $status = $order->wasChanged('status') ? $order->status : null;
+            $shippingStatus = $order->wasChanged('shipping_status') ? $order->shipping_status : null;
+            $orderId = $order->id;
+            DB::afterCommit(function () use ($orderId, $status, $shippingStatus) {
                 try {
-
-                    $order = $order->fresh()->load([
-                        'user',
-                        'items.product',
-                        'payment',
-                        'walletTransactions'
-                    ]);
-
-                    if (
-                        !$order->email &&
-                        (!$order->user || !$order->user->email)
-                    ) {
-                        \Log::error('Order/User email missing');
-                        return;
-                    }
-
-                    if ($order->status === 'delivered') {
-
-                        if (!$order->delivered_at) {
-
-                            $order->updateQuietly([
-                                'delivered_at' => now()
-                            ]);
+                    $mail = app(StoreOrderMail::class);
+                    if (in_array($status, ['cancelled', 'delivered'], true)) {
+                        $savedOrder = Order::with(['user', 'items.product', 'payment', 'walletTransactions'])->find($orderId);
+                        if ($savedOrder?->status === $status) {
+                            $status === 'cancelled' ? $mail->cancelled($savedOrder) : $mail->delivered($savedOrder);
                         }
-
-                        Mail::to(
-                            $order->email ??
-                            $order->user->email
-                        )->send(
-                            new OrderDeliveredMail($order)
-                        );
-
-                        \Log::info('Delivered mail sent', [
-                            'order_id' => $order->id
-                        ]);
+                    } elseif ($status === 'shipped' || $shippingStatus === 'shipped') {
+                        $mail->tracking($orderId);
                     }
-
-                    if ($order->status === 'cancelled') {
-
-                        Mail::to(
-                            $order->email ??
-                            $order->user->email
-                        )->send(
-                            new OrderCancelledMail($order)
-                        );
-
-                        \Log::info('Cancel mail sent', [
-                            'order_id' => $order->id
-                        ]);
-                    }
-
-                } catch (\Exception $e) {
-
-                    \Log::error('Order Mail Failed', [
-                        'error' => $e->getMessage()
-                    ]);
+                } catch (\Throwable $exception) {
+                    report($exception);
                 }
             });
         });
