@@ -15,13 +15,42 @@ class StoreOrderCancellation
     {
     }
 
-    // The caller locks the order and runs this operation in a transaction.
-    public function cancel(Order $order, string $reason, ?bool $requestedCod = null): ?array
+    public function isShipped(Order $order): bool
     {
+        return in_array('shipped', [$order->status, $order->shipping_status], true);
+    }
+
+    public function canCancel(Order $order, bool $allowShippedExternal = false): bool
+    {
+        $closed = ['cancelled', 'delivered', 'rto'];
+        if (in_array($order->status, $closed, true) || in_array($order->shipping_status, $closed, true)) {
+            return false;
+        }
+
+        if (!$this->isShipped($order)) {
+            return true;
+        }
+
+        if (!$allowShippedExternal || blank($order->courier_name) || $this->shipping->isDtdc($order)) {
+            return false;
+        }
+
+        $shipment = $order->dtdcShipment;
+
+        return blank($shipment?->awb) && !in_array($shipment?->status, ['pending', 'submitting', 'booked'], true);
+    }
+
+    // The caller locks the order and runs this operation in a transaction.
+    public function cancel(
+        Order $order,
+        string $reason,
+        ?bool $requestedCod = null,
+        bool $allowShippedExternal = false,
+    ): ?array {
         if ($order->status === 'cancelled') {
             throw new OrderCancellationException('Order already cancelled', OrderCancellationException::STATUS_CONFLICT);
         }
-        if (in_array($order->status, ['shipped', 'delivered', 'rto'], true)) {
+        if (!$this->canCancel($order, $allowShippedExternal)) {
             throw new OrderCancellationException('Order cannot be cancelled now', OrderCancellationException::STATUS_CONFLICT);
         }
 
@@ -34,7 +63,10 @@ class StoreOrderCancellation
             throw new OrderCancellationException('Use the cancellation endpoint for this order payment mode.');
         }
 
-        $this->restoreStock($order);
+        // Shipped items only go back into inventory after the parcel comes back.
+        if (!$this->isShipped($order)) {
+            $this->restoreStock($order);
+        }
         $cancelledAt = now();
         $refund = $isPrepaid ? $this->refundToWallet($order, $reason, $cancelledAt) : null;
         $order->payment?->update(['payment_status' => $isPrepaid ? 'refunded' : 'cancelled']);

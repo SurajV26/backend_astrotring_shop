@@ -37,10 +37,56 @@ class DtdcShipping
         };
     }
 
+    public function externalBookingIssue(Order $order): ?string
+    {
+        $shipment = $order->dtdcShipment;
+        if ($shipment?->status === 'submitting') {
+            return 'Check whether DTDC created the shipment before booking another way.';
+        }
+
+        if (filled($shipment?->awb) || $shipment?->status === 'booked'
+            || filled($order->awb_code) || filled($order->shipment_id) || filled($order->courier_name)) {
+            return 'This order already has a shipment.';
+        }
+
+        if (!$this->canBook($order)
+            || in_array($order->shipping_status, ['shipped', 'delivered', 'cancelled', 'rto'], true)) {
+            return 'Only orders awaiting shipment can be booked.';
+        }
+
+        return $this->paymentMode($order) === null
+            ? 'Confirm payment or COD before booking this order.'
+            : null;
+    }
+
+    public function bookExternally(int $orderId, ?string $courier, ?string $awb): void
+    {
+        DB::transaction(function () use ($orderId, $courier, $awb) {
+            $order = Order::query()->lockForUpdate()->findOrFail($orderId);
+            if ($issue = $this->externalBookingIssue($order)) {
+                throw new DtdcException($issue);
+            }
+
+            if ($order->dtdcShipment) {
+                $this->updateShipment($order, 'skipped');
+            }
+
+            $order->update([
+                'courier_name' => $courier ?: 'External courier',
+                'awb_code' => $awb,
+                'status' => 'packed',
+                'shipping_status' => 'packed',
+            ]);
+        });
+    }
+
     public function approveBooking(int $orderId, array $parcel = []): void
     {
         $queued = DB::transaction(function () use ($orderId, $parcel) {
             $order = Order::query()->lockForUpdate()->findOrFail($orderId);
+            if (filled($order->courier_name) && !$this->isDtdc($order)) {
+                throw new DtdcException('This order already has an external shipment.');
+            }
             $action = $this->approvalAction($order);
             if (!$action) {
                 if ($order->dtdcShipment || $this->isDtdc($order)) {

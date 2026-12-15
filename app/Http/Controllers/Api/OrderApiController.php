@@ -171,25 +171,27 @@ class OrderApiController extends Controller
     // ✅ DELIVERED
     public function markDelivered($orderId)
     {
-        $order = Order::findOrFail($orderId);
+        return DB::transaction(function () use ($orderId) {
+            $order = Order::query()->lockForUpdate()->findOrFail($orderId);
 
-        if ($order->status === 'delivered') {
+            if (in_array($order->status, ['delivered', 'cancelled'], true)) {
+                return response()->json([
+                    'status' => false,
+                    'message' => $order->status === 'cancelled' ? 'Order is cancelled' : 'Already delivered',
+                ], 422);
+            }
+
+            $order->update([
+                'status' => 'delivered',
+                'delivered_at' => now(),
+            ]);
+
             return response()->json([
-                'status' => false,
-                'message' => 'Already delivered'
-            ], 422);
-        }
-
-        $order->update([
-            'status' => 'delivered',
-            'delivered_at' => now(),
-        ]);
-
-        return response()->json([
-            'status' => true,
-            'message' => 'Order delivered',
-            'data' => $this->formatOrder($order->id)
-        ]);
+                'status' => true,
+                'message' => 'Order delivered',
+                'data' => $this->formatOrder($order->id)
+            ]);
+        });
     }
 
     // ✅ FORMAT ORDER

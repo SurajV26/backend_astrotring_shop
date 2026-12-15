@@ -56,13 +56,14 @@ class OrderDeliveryController extends AdminController
 
             $order = Order::with([
                 'coupon.employee'
-            ])->findOrFail($id);
+            ])->lockForUpdate()->findOrFail($id);
 
-            if ($order->status === 'delivered') {
+            if (in_array($order->status, ['delivered', 'cancelled'], true)) {
+                DB::rollBack();
 
                 return response()->json([
                     'status' => false,
-                    'message' => 'Order already delivered'
+                    'message' => $order->status === 'cancelled' ? 'Order is cancelled' : 'Order already delivered',
                 ], 422);
             }
 

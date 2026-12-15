@@ -337,6 +337,7 @@ Route::namespace('App\Http\Controllers\Admin')
                         Route::post('update/{id?}', 'OrderController@postUpdate')->name('update');
                         Route::put('{id}/update', 'OrderController@updateStatus')->name('update-status');
                         Route::post('{id}/approve-dtdc', 'OrderController@approveDtdc')->whereNumber('id')->name('dtdc.approve');
+                        Route::post('{id}/approve-external', 'OrderController@approveExternal')->whereNumber('id')->name('external.approve');
                         Route::get('{id}/dtdc-tracking', 'OrderController@trackDtdc')->whereNumber('id')->middleware('throttle:30,1')->name('dtdc.tracking');
                         Route::get('{id}/dtdc-label', 'OrderController@downloadDtdcLabel')->whereNumber('id')->middleware('throttle:30,1')->name('dtdc.label');
                         Route::get('view/{id?}', 'OrderController@getView')->name('view');

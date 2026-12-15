@@ -498,7 +498,7 @@
 
                                    class="btn btn-soft-success btn-sm waves-effect waves-light open-remote-modal"
 
-                                   data-target="#xxlRemoteModal">
+                                   data-target="#xlRemoteModal">
 
                                     <i class="mdi mdi-eye font-size-16"></i>
 

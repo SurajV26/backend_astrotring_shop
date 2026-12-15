@@ -28,7 +28,8 @@ class StoreOrderMail
     {
         $this->notify($this->customerEmail($order), new OrderCancelledMail($order));
 
-        if (filled($order->awb_code) && filled($order->courier_name)) {
+        if (filled($order->courier_name)
+            && (filled($order->awb_code) || !app(DtdcShipping::class)->isDtdc($order))) {
             $this->notify(config('mail.order_confirmation_bcc'), new AdminStoreOrderMail($order, true));
         }
     }

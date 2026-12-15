@@ -25,8 +25,8 @@ class StoreDtdcController extends Controller
     public function tracking(Request $request, int $id, DtdcShipping $shipping)
     {
         $order = $this->ownedOrder($request, $id);
-        $booking = $shipping->shipment($order);
         $isDtdc = $shipping->isDtdc($order);
+        $booking = $isDtdc || blank($order->courier_name) ? $shipping->shipment($order) : null;
         $data = [
             'order_id' => $order->id,
             'order_number' => $order->order_number,

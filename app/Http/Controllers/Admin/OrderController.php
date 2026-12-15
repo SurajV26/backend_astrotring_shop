@@ -4,7 +4,7 @@ namespace App\Http\Controllers\Admin;
 
 use App\Http\Controllers\Controller;
 use Carbon\Carbon;
-use App\Models\user;
+use App\Models\User;
 use App\Models\Cart;
 use App\Models\Order;
 use App\Models\OrderItem;
@@ -159,6 +159,25 @@ class OrderController extends Controller
         return view('admin.orders.dtdc-tracking', compact('order', 'tracking', 'error'));
     }
 
+    public function approveExternal(Request $request, int $id, DtdcShipping $shipping)
+    {
+        abort_unless($request->user()->isSuperAdmin(), 403);
+        $booking = $request->validate([
+            'courier_name' => ['nullable', 'string', 'max:255', 'not_regex:/^DTDC$/i'],
+            'awb_code' => ['nullable', 'string', 'max:255'],
+        ], [
+            'courier_name.not_regex' => 'Choose DTDC in the booking dropdown to use the DTDC integration.',
+        ]);
+
+        try {
+            $shipping->bookExternally($id, $booking['courier_name'] ?? null, $booking['awb_code'] ?? null);
+        } catch (DtdcException $exception) {
+            return back()->withErrors(['booking' => $exception->getMessage()]);
+        }
+
+        return back()->with('success', 'External booking recorded. Order marked Packed.');
+    }
+
     public function downloadDtdcLabel(Request $request, int $id, DtdcShipping $shipping, DtdcClient $client)
     {
         abort_unless($request->user()->isSuperAdmin(), 403);
@@ -240,7 +259,7 @@ class OrderController extends Controller
         );
     }
 
-    public function getView(Request $request, $id, DtdcShipping $shipping)
+    public function getView(Request $request, $id, DtdcShipping $shipping, StoreOrderCancellation $cancellation)
     {
         $order = Order::with([
             'user',
@@ -268,11 +287,23 @@ class OrderController extends Controller
             abort(403);
         }
 
-        $showDtdc = $request->user()->isSuperAdmin();
-        $dtdcAction = $showDtdc ? $shipping->approvalAction($order) : null;
-        $isDtdc = $showDtdc && $shipping->isDtdc($order);
+        $canManageBooking = $request->user()->isSuperAdmin();
+        $isDtdc = $shipping->isDtdc($order);
+        $externalBookingIssue = $canManageBooking ? $shipping->externalBookingIssue($order) : null;
+        $dtdcBookingIssue = match (true) {
+            !in_array(strtolower(trim((string) $order->country)), ['in', 'india'], true) => 'This DTDC service only ships within India.',
+            !preg_match('/^\d{6}$/D', (string) $order->pincode) => 'DTDC requires a six-digit destination PIN.',
+            default => null,
+        };
+        $dtdcAction = $canManageBooking && !$dtdcBookingIssue ? $shipping->approvalAction($order) : null;
+        $canBookExternally = $canManageBooking && $externalBookingIssue === null;
+        $canCancelOrder = $this->canCancelOrders($request->user()) && $cancellation->canCancel($order, allowShippedExternal: true);
+        $isShipped = $cancellation->isShipped($order);
 
-        return view('admin.orders.view', compact('order', 'showDtdc', 'dtdcAction', 'isDtdc'));
+        return view('admin.orders.view', compact(
+            'order', 'canManageBooking', 'isDtdc', 'externalBookingIssue', 'dtdcBookingIssue', 'dtdcAction', 'canBookExternally',
+            'canCancelOrder', 'isShipped',
+        ));
     }
     
     public function updateStatus(Request $request, $id, StoreOrderCancellation $cancellation, DtdcShipping $shipping)
@@ -296,23 +327,27 @@ class OrderController extends Controller
         }
 
         $status = $request->status;
-        abort_if($status === 'cancelled' && !$request->user()->isSuperAdmin(), 403);
+        abort_if($status === 'cancelled' && !$this->canCancelOrders($request->user()), 403);
 
         try {
             DB::transaction(function () use ($order, $status, $request, $cancellation, $shipping) {
                 $order = Order::query()->lockForUpdate()->findOrFail($order->id);
                 if ($status === 'cancelled') {
                     if ($order->status !== 'cancelled') {
-                        $cancellation->cancel($order, trim($request->cancel_reason));
+                        $cancellation->cancel($order, trim($request->cancel_reason), allowShippedExternal: true);
                     }
                     return;
                 }
                 if ($order->status === 'cancelled') {
                     throw new OrderCancellationException('A cancelled order cannot be reopened.');
                 }
+                if ($cancellation->isShipped($order) && in_array($status, ['pending', 'paid', 'packed'], true)) {
+                    throw new OrderCancellationException('This order has already shipped and cannot return to a pre-shipping status.');
+                }
                 if (in_array($status, ['packed', 'shipped'], true) && blank($order->awb_code)
+                    && (blank($order->courier_name) || $shipping->isDtdc($order))
                     && ($order->dtdcShipment || $shipping->approvalAction($order))) {
-                    throw new DtdcException('Book the order with DTDC and wait for its AWB before marking it packed or shipped.');
+                    throw new DtdcException('Complete shipment booking before marking the order packed or shipped.');
                 }
                 $order->update([
                     'status' => $status,
@@ -332,10 +367,15 @@ class OrderController extends Controller
         );
     }
 
+    private function canCancelOrders(User $user): bool
+    {
+        return $user->isSuperAdmin() && (int) $user->role_id === 1;
+    }
+
     public function viewPdf(int $id, OrderPdfService $pdfService)
     {
         $order = Order::findOrFail($id);
-        $this->authorizeInvoiceAccess($order);
+        $this->authorizeOrderAccess($order);
 
         return $pdfService->download($order, inline: true);
     }
@@ -343,15 +383,12 @@ class OrderController extends Controller
     public function downloadPdf(int $id, OrderPdfService $pdfService)
     {
         $order = Order::findOrFail($id);
-        $this->authorizeInvoiceAccess($order);
+        $this->authorizeOrderAccess($order);
 
         return $pdfService->download($order);
     }
 
-    /**
-     * Centralized employee access check for every invoice endpoint.
-     */
-    private function authorizeInvoiceAccess(Order $order): void
+    private function authorizeOrderAccess(Order $order): void
     {
         if (
             auth()->user()->type === 'employee' &&
@@ -367,17 +404,18 @@ class OrderController extends Controller
     public function sendMail(Request $request, $id, StoreOrderMail $mail)
     {
         $request->validate([
-            'awb_code' => 'required|min:5'
+            'awb_code' => 'required|string|max:255'
         ]);
 
         try {
             $order = DB::transaction(function () use ($request, $id) {
                 $order = Order::with('user')->lockForUpdate()->findOrFail($id);
+                $this->authorizeOrderAccess($order);
                 $shipping = app(DtdcShipping::class);
                 $awb = trim($request->awb_code);
-                if ($shipping->shipment($order)?->status === 'submitting'
+                if (in_array($shipping->shipment($order)?->status, ['pending', 'submitting'], true)
                     || ($shipping->isDtdc($order) && $awb !== $order->awb_code)) {
-                    throw new DtdcException('Reconcile the DTDC booking before changing its AWB.');
+                    throw new DtdcException('Complete the DTDC booking before changing its AWB.');
                 }
                 $order->update(['awb_code' => $awb]);
 

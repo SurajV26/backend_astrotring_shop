@@ -47,7 +47,12 @@
 
                             @if ($cancelled)
                                 <div style="margin:18px 0 0;padding:14px;border:1px solid #ffcdd2;border-radius:10px;background:{{ $panel }};font-size:14px;line-height:1.5;">
-                                    <p style="margin:0 0 6px;"><strong>Courier:</strong> {{ $order->courier_name }} &nbsp; <strong>AWB:</strong> {{ $order->awb_code }}</p>
+                                    <p style="margin:0 0 6px;">
+                                        <strong>Courier:</strong> {{ $order->courier_name }}
+                                        @if (filled($order->awb_code))
+                                            &nbsp; <strong>AWB:</strong> {{ $order->awb_code }}
+                                        @endif
+                                    </p>
                                     @if ($order->cancelled_at)
                                         <p style="margin:0 0 6px;"><strong>Cancelled on:</strong> {{ $order->cancelled_at->copy()->timezone('Asia/Kolkata')->format('d M Y, g:i A') }} IST</p>
                                     @endif
